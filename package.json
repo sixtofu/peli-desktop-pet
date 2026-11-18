@@ -1,0 +1,19 @@
+{
+  "name": "peli-desktop-pet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A standalone desktop pet companion that watches DeepSeek Harness agents, surfaces approvals, and jumps back to the session that needs you.",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node protocol-test.cjs"
+  },
+  "dependencies": {
+    "ws": "8.21.3"
+  },
+  "devDependencies": {
+    "electron": "44.7.0"
+  }
+}

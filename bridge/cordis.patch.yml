@@ -1,0 +1,3 @@
+- insert:
+    - id: peli-bridge
+      name: "@stepfun/dsh-peli-bridge"
