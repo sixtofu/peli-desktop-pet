@@ -61,6 +61,7 @@ function toggleVisible() {
 /** Extra height requested by the approval panel and the radial menu, in CSS px. */
 let panelExtra = 0;
 let menuExtra = 0;
+let bubbleExtra = 0;
 
 /**
  * Recompute window bounds from the base pet size plus any open overlay.
@@ -75,7 +76,10 @@ function applyLayout() {
 	const before = window.getBounds();
 	const base = PET_SIZES[petSize];
 	const width = panelOpen ? Math.max(390, base.width) : base.width;
-	const height = base.height + (panelOpen ? panelExtra : 0) + (menuOpen && !panelOpen ? menuExtra : 0);
+	// One overlay at a time: the panel owns the frame when open, then the radial
+	// menu, otherwise a bubble may reserve the height it actually needs.
+	const extra = panelOpen ? panelExtra : (menuOpen ? menuExtra : bubbleExtra);
+	const height = base.height + extra;
 	const centreX = before.x + before.width / 2;
 	const area = screen.getDisplayNearestPoint({ x: Math.round(centreX), y: before.y + before.height }).workArea;
 	const bottom = before.y + before.height;
@@ -330,6 +334,17 @@ ipcMain.on("peli:panel-layout", (_event, layout) => {
 	} else {
 		panelExtra = 0;
 	}
+	applyLayout();
+});
+ipcMain.on("peli:bubble-layout", (_event, layout) => {
+	if (!window || window.isDestroyed() || !layout || typeof layout.open !== "boolean") return;
+	const requested = Number.isFinite(layout.height) ? Math.round(layout.height) : 0;
+	// The bubble already floats a fixed distance above the pet; reserve only
+	// what it cannot already use, capped so a pathological message cannot
+	// stretch the window across the screen.
+	const available = Math.max(0, PET_SIZES[petSize].height - PET_SIZES[petSize].art - 10);
+	bubbleExtra = layout.open ? Math.max(0, Math.min(220, requested - available)) : 0;
+	log("bubble:layout", { open: layout.open, requested, available, extra: bubbleExtra });
 	applyLayout();
 });
 ipcMain.on("peli:menu-layout", (_event, layout) => {

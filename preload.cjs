@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("peliDesktop", {
 	onSize: (listener) => subscribe("peli:size", listener),
 	requestPanelLayout: (open, height) => ipcRenderer.send("peli:panel-layout", { open: Boolean(open), height }),
 	requestMenuLayout: (open) => ipcRenderer.send("peli:menu-layout", { open: Boolean(open) }),
+	requestBubbleLayout: (open, height) => ipcRenderer.send("peli:bubble-layout", { open: Boolean(open), height }),
 	traceMenu: (data) => ipcRenderer.send("peli:trace-menu", data),
 	onRecentSessions: (listener) => subscribe("peli:recent-sessions", listener),
 	openSession: (sessionId) => ipcRenderer.invoke("peli:open-session", sessionId),
