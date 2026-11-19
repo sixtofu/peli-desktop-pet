@@ -1,6 +1,6 @@
 const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage } = require("electron");
 const { join } = require("node:path");
-const { readFile, writeFile } = require("node:fs/promises");
+const { appendFile, readFile, rename, stat, writeFile } = require("node:fs/promises");
 
 const { WebSocket } = require("ws");
 const { execFile } = require("node:child_process");
@@ -8,7 +8,26 @@ const { execFile } = require("node:child_process");
 const here = __dirname;
 const statePath = () => join(app.getPath("userData"), "peli-window.json");
 const logPath = () => join(app.getPath("userData"), "peli-approval.log");
-function log(event, data = {}) { void writeFile(logPath(), `${new Date().toISOString()} ${event} ${JSON.stringify(data)}\n`, { encoding: "utf8", flag: "a" }); }
+/** Keeps the local diagnostic log bounded instead of growing without limit. */
+const LOG_MAX_BYTES = 2 * 1024 * 1024;
+let logBytes;
+function log(event, data = {}) {
+	void (async () => {
+		try {
+			const path = logPath();
+			if (logBytes === undefined) logBytes = await stat(path).then((s) => s.size).catch(() => 0);
+			if (logBytes > LOG_MAX_BYTES) {
+				await rename(path, `${path}.1`).catch(() => undefined);
+				logBytes = 0;
+			}
+			const line = `${new Date().toISOString()} ${event} ${JSON.stringify(data)}\n`;
+			await appendFile(path, line, "utf8");
+			logBytes += Buffer.byteLength(line);
+		} catch {
+			// Diagnostics must never break the pet; a full disk or a denied path is not actionable here.
+		}
+	})();
+}
 let window;
 let tray;
 let quitting = false;
@@ -213,7 +232,8 @@ async function openApprovalStream(origin) {
 	socket.on("open", () => { log("socket:open", { streamId }); socket.send(JSON.stringify({ type: "open", streamId, endpoint: "$events", payload: { args: {} } })); });
 	socket.on("message", (data) => {
 		let envelope; try { envelope = JSON.parse(String(data)); } catch { return; }
-		log("socket:message", { type: envelope?.type, streamId: envelope?.streamId, frameType: envelope?.value?.type, event: envelope?.value?.event, args: envelope?.value?.event === "api-session/status" ? envelope?.value?.args : undefined });
+		// Ordinary broadcasts are the firehose; only decisions and failures matter to the trail.
+		if (envelope?.value?.type !== "emit") log("socket:message", { type: envelope?.type, streamId: envelope?.streamId, frameType: envelope?.value?.type, event: envelope?.value?.event });
 		if (envelope.type !== "item" || envelope.streamId !== streamId) return;
 		const frame = envelope.value;
 		if (frame?.type === "ready" && typeof frame.clientId === "string") { eventClientId = frame.clientId; window?.webContents.send("peli:dsh-connection", { connected: true, origin }); return; }
@@ -338,14 +358,27 @@ ipcMain.on("peli:panel-layout", (_event, layout) => {
 });
 ipcMain.on("peli:bubble-layout", (_event, layout) => {
 	if (!window || window.isDestroyed() || !layout || typeof layout.open !== "boolean") return;
+	const bounds = window.getBounds();
+	const base = PET_SIZES[petSize];
+	// Space the bubble already has above the pet inside the base window.
+	const builtIn = Math.max(0, base.height - base.art - 2);
+	if (!layout.open) {
+		bubbleExtra = 0;
+		applyLayout();
+		window.webContents.send("peli:bubble-max", { max: 0, scroll: false });
+		return;
+	}
 	const requested = Number.isFinite(layout.height) ? Math.round(layout.height) : 0;
-	// The bubble already floats a fixed distance above the pet; reserve only
-	// what it cannot already use, capped so a pathological message cannot
-	// stretch the window across the screen.
-	const available = Math.max(0, PET_SIZES[petSize].height - PET_SIZES[petSize].art - 10);
-	bubbleExtra = layout.open ? Math.max(0, Math.min(220, requested - available)) : 0;
-	log("bubble:layout", { open: layout.open, requested, available, extra: bubbleExtra });
+	// Grow upward only as far as the display actually allows: the bottom edge is
+	// pinned, so the ceiling is the distance from that edge to the work area top.
+	const area = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea;
+	const ceiling = Math.max(0, bounds.y + bounds.height - area.y - base.height);
+	const wanted = Math.max(0, requested - builtIn);
+	bubbleExtra = Math.min(wanted, ceiling, 640);
 	applyLayout();
+	const max = builtIn + bubbleExtra;
+	log("bubble:layout", { requested, builtIn, ceiling, wanted, granted: bubbleExtra, max, scroll: requested > max + 1 });
+	window.webContents.send("peli:bubble-max", { max, scroll: requested > max + 1 });
 });
 ipcMain.on("peli:menu-layout", (_event, layout) => {
 	if (!window || window.isDestroyed() || !layout || typeof layout.open !== "boolean") return;
