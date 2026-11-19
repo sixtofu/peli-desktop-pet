@@ -47,6 +47,15 @@ let dshOrigin;
 let approvalSocket;
 let eventClientId;
 const pendingApprovals = new Map();
+
+/**
+ * Errors that still need a human decision.
+ *
+ * A failure is not a terminal state: the user has to go back into the session
+ * and decide what to do. A timeout would drop the only on-screen signal, so an
+ * alert lives until the session resumes, the user opens it, or they dismiss it.
+ */
+const sessionAlerts = new Map();
 const sessionRunning = new Map();
 let recentSessions = [];
 
@@ -200,6 +209,17 @@ function publishAgentState() {
 	const running = [...sessionRunning.values()].filter(Boolean).length;
 	window?.webContents.send("peli:agent-state", { running, approvals: pendingApprovals.size });
 }
+function publishAlerts() {
+	window?.webContents.send("peli:alerts", [...sessionAlerts.entries()].map(([sessionId, alert]) => ({ sessionId, ...alert })));
+}
+
+function clearAlert(sessionId) {
+	if (typeof sessionId !== "string" || sessionId.length === 0) return;
+	if (!sessionAlerts.delete(sessionId)) return;
+	log("alert:cleared", { sessionId, remaining: sessionAlerts.size });
+	publishAlerts();
+}
+
 function publishApprovals() {
 	window?.webContents.send("peli:approvals", approvalView());
 	publishAgentState();
@@ -239,16 +259,22 @@ async function openApprovalStream(origin) {
 		if (frame?.type === "ready" && typeof frame.clientId === "string") { eventClientId = frame.clientId; window?.webContents.send("peli:dsh-connection", { connected: true, origin }); return; }
 		if (frame?.type === "emit") {
 			if (frame.event === "api-session/status" && Array.isArray(frame.args) && typeof frame.args[0] === "string" && typeof frame.args[1] === "boolean") {
-			sessionRunning.set(frame.args[0], frame.args[1]); publishAgentState(); void refreshRecentSessions();
+				sessionRunning.set(frame.args[0], frame.args[1]);
+				// Once the session runs again the failure has been acted on.
+				if (frame.args[1]) clearAlert(frame.args[0]);
+				publishAgentState(); void refreshRecentSessions();
 			}
 			if (frame.event === "api-session/added" || frame.event === "api-session/activity" || frame.event === "api-session/removed") void refreshRecentSessions();
 			if (frame.event === "api-session/removed" && Array.isArray(frame.args) && typeof frame.args[0] === "string") {
-				sessionRunning.delete(frame.args[0]); publishAgentState();
+				sessionRunning.delete(frame.args[0]); clearAlert(frame.args[0]); publishAgentState();
 			}
 			if (frame.event === "api-session/error" && Array.isArray(frame.args)) {
+				const sessionId = typeof frame.args[0] === "string" ? frame.args[0] : "";
 				const message = String(frame.args[1] ?? "Agent 运行失败");
-				log("agent:error", { sessionId: frame.args[0], message });
-				window?.webContents.send("peli:attention", { kind: "error", message, holdMs: 5000 });
+				log("agent:error", { sessionId, message });
+				if (sessionId.length > 0) sessionAlerts.set(sessionId, { message, at: Date.now() });
+				publishAlerts();
+				window?.webContents.send("peli:attention", { kind: "error", sessionId, message });
 			}
 			return;
 		}
@@ -402,8 +428,12 @@ ipcMain.handle("peli:open-session", async (_event, sessionId) => {
 		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}
 	await new Promise((resolve) => execFile("open", ["-a", "DeepSeek Harness"], () => resolve()));
+	// Sending the user to that session is the acknowledgement the alert waited for.
+	clearAlert(sessionId);
 	return { ok: true, requested, sessionId };
 });
+ipcMain.on("peli:dismiss-alert", (_event, payload) => clearAlert(typeof payload?.sessionId === "string" ? payload.sessionId : ""));
+
 ipcMain.on("peli:menu-open", (_event, open) => { menuOpen = Boolean(open); });
 
 /**

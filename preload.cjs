@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld("peliDesktop", {
 	requestMenuLayout: (open) => ipcRenderer.send("peli:menu-layout", { open: Boolean(open) }),
 	requestBubbleLayout: (open, height) => ipcRenderer.send("peli:bubble-layout", { open: Boolean(open), height }),
 	onBubbleMax: (listener) => subscribe("peli:bubble-max", listener),
+	onAlerts: (listener) => subscribe("peli:alerts", listener),
+	dismissAlert: (sessionId) => ipcRenderer.send("peli:dismiss-alert", { sessionId }),
 	setHitMask: (mask) => ipcRenderer.send("peli:hit-mask", mask),
 	setDragActive: (active) => ipcRenderer.send("peli:drag-active", { active: Boolean(active) }),
 	traceMenu: (data) => ipcRenderer.send("peli:trace-menu", data),
