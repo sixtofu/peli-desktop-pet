@@ -91,7 +91,9 @@ main.cjs          主进程：窗口、托盘、布局、审批流、导航请�
 preload.cjs       contextBridge 白名单（无 ipcRenderer 裸暴露）
 pet.html          桌宠页面：动画状态机、面板、扇形菜单、显示优先级
 peli-rig.js       Peli v5 去高光 SVG Rig 与 pose() 动画引擎
-trayTemplate.png  macOS 模板托盘图标
+trayTemplate.png       托盘图标（18px，macOS 模板图）
+trayTemplate@2x.png    托盘图标 2x（36px，Retina）
+trayTemplate.svg       托盘图标矢量源文件
 protocol-test.cjs 审批载荷与面板上限的回归测试
 bridge/           DSH 插件：安全配对 + 受控导航路由
 ```
