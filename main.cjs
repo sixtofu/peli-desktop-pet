@@ -3,6 +3,7 @@ const { join } = require("node:path");
 const { appendFile, readFile, rename, stat, writeFile } = require("node:fs/promises");
 
 const { WebSocket } = require("ws");
+const autostart = require("./autostart.cjs");
 const { execFile } = require("node:child_process");
 
 const here = __dirname;
@@ -59,16 +60,24 @@ const sessionAlerts = new Map();
 const sessionRunning = new Map();
 let recentSessions = [];
 
-async function savedPosition() {
+async function readState() {
 	try {
 		const value = JSON.parse(await readFile(statePath(), "utf8"));
-		return Number.isFinite(value.x) && Number.isFinite(value.y) ? value : undefined;
-	} catch { return undefined; }
+		return value && typeof value === "object" ? value : {};
+	} catch { return {}; }
+}
+async function patchState(patch) {
+	const next = { ...(await readState()), ...patch };
+	await writeFile(statePath(), JSON.stringify(next), "utf8").catch(() => undefined);
+}
+async function savedPosition() {
+	const value = await readState();
+	return Number.isFinite(value.x) && Number.isFinite(value.y) ? { x: value.x, y: value.y } : undefined;
 }
 async function persistPosition() {
-	if (!window || window.isDestroyed()) return;
+	if (!window || window.isDestroyed() || !usableWorkArea()) return;
 	const [x, y] = window.getPosition();
-	await writeFile(statePath(), JSON.stringify({ x, y }), "utf8").catch(() => undefined);
+	await patchState({ x, y });
 }
 function clampPosition(x, y, width = 310, height = 300) {
 	const area = screen.getDisplayNearestPoint({ x, y }).workArea;
@@ -139,14 +148,42 @@ function refreshTray() {
 	if (!tray) return;
 	tray.setContextMenu(Menu.buildFromTemplate([
 		{ label: window?.isVisible() ? "隐藏 Peli" : "显示 Peli", click: toggleVisible },
-		{ label: panelOpen ? "关闭 Agent 面板" : "打开 Agent 面板", click: () => setPanel(!panelOpen) },
+		{ label: panelOpen ? "关闭 Peli 面板" : "打开 Peli 面板", click: () => setPanel(!panelOpen) },
 		{ type: "separator" },
 		{ label: "始终置顶", type: "checkbox", checked: window?.isAlwaysOnTop() ?? true, click: (item) => { window?.setAlwaysOnTop(item.checked, "floating"); sendState(); } },
+		{ label: "开机自动启动", type: "checkbox", checked: autostart.isEnabled(app.getPath("home")), click: (item) => void toggleAutoStart(item.checked) },
+		{ label: "在程序坞中显示", type: "checkbox", checked: dockVisible, click: (item) => void setDockVisible(item.checked) },
 		{ label: "重置桌宠位置", click: resetPosition },
 		{ type: "separator" },
 		{ label: "退出 Peli", click: () => { quitting = true; app.quit(); } },
 	]));
 }
+/** Whether Peli also appears in the Dock; a menu-bar-only pet is the default. */
+let dockVisible = true;
+
+function autostartTarget() {
+	return { program: process.execPath, appPath: app.isPackaged ? "" : app.getAppPath() };
+}
+
+async function toggleAutoStart(enabled) {
+	const { program, appPath } = autostartTarget();
+	try {
+		const result = await autostart.setEnabled(app.getPath("home"), enabled, program, appPath);
+		log("autostart", { requested: enabled, enabled: result.enabled, program, appPath });
+	} catch (error) {
+		log("autostart:error", { message: error instanceof Error ? error.message : String(error) });
+	}
+	refreshTray();
+}
+
+async function setDockVisible(visible) {
+	dockVisible = Boolean(visible);
+	if (dockVisible) app.dock?.show(); else app.dock?.hide();
+	await patchState({ dockVisible });
+	log("dock", { visible: dockVisible });
+	refreshTray();
+}
+
 function createTray() {
 	const image = nativeImage.createFromPath(join(here, "trayTemplate.png"));
 	image.setTemplateImage(true);
@@ -154,6 +191,9 @@ function createTray() {
 	tray.setToolTip("Peli");
 	tray.on("click", toggleVisible);
 	refreshTray();
+	// The menu bar item is the pet's permanent home; a second app instance exits
+	// on the single-instance lock instead of fighting for the same slot.
+	log("tray:created", { autostart: autostart.isEnabled(app.getPath("home")), dockVisible, packaged: app.isPackaged });
 }
 function localizedReason(value) {
 	if (typeof value === "string") return value;
@@ -329,12 +369,36 @@ async function connectToDsh() {
 	}
 }
 
-async function createPet() {
-	const saved = await savedPosition();
+/** Login-time starts can precede display setup, where the work area is empty. */
+function usableWorkArea() {
 	const area = screen.getPrimaryDisplay().workArea;
+	return area && area.width > 200 && area.height > 200 ? area : null;
+}
+
+async function waitForDisplay(attempts = 40) {
+	for (let index = 0; index < attempts; index += 1) {
+		const area = usableWorkArea();
+		if (area) return area;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+	return screen.getPrimaryDisplay().workArea;
+}
+
+async function createPet() {
+	// Menu-bar residency preferences survive restarts.
+	const state = await readState();
+	// Menu-bar residency is the default: the pet lives in the status bar and the
+	// dock icon is opt-in through the tray menu.
+	dockVisible = state.dockVisible === true;
+	// A binary launched straight from its bundle starts as an accessory process,
+	// so the dock policy has to be set explicitly in both directions.
+	if (dockVisible) app.dock?.show(); else app.dock?.hide();
+	log("dock:startup", { visible: dockVisible, hasDock: Boolean(app.dock) });
+	const saved = await savedPosition();
+	const area = await waitForDisplay();
 	const position = clampPosition(saved?.x ?? area.x + area.width - 330, saved?.y ?? area.y + area.height - 320);
 	window = new BrowserWindow({
-		width: 310, height: 300, ...position, transparent: true, frame: false, resizable: false, movable: true,
+		width: PET_SIZES[petSize].width, height: PET_SIZES[petSize].height, ...position, transparent: true, frame: false, resizable: false, movable: true,
 		alwaysOnTop: true, hasShadow: false, skipTaskbar: true, show: false, backgroundColor: "#00000000",
 		webPreferences: { preload: join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
 	});
