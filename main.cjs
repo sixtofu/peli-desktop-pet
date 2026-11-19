@@ -142,7 +142,7 @@ function createTray() {
 	const image = nativeImage.createFromPath(join(here, "trayTemplate.png"));
 	image.setTemplateImage(true);
 	tray = new Tray(image);
-	tray.setToolTip("Peli Agent Watcher");
+	tray.setToolTip("Peli");
 	tray.on("click", toggleVisible);
 	refreshTray();
 }
