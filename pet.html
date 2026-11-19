@@ -13,6 +13,56 @@ const interactions=[];
 let recentSessions=[];
 let panelTab='pending';
 
+/* ---------------------------------------------------------------------------
+ * Hit mask for click-through.
+ *
+ * The window is a rectangle around a silhouette. The main process tests the
+ * cursor against a coarse alpha mask of that silhouette so the empty corners do
+ * not swallow clicks meant for the application behind the pet.
+ * ------------------------------------------------------------------------- */
+const HIT_N=56;
+
+function dilateBits(bits,n){
+	const grown=bits.slice();
+	for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+		if(bits[y*n+x])continue;
+		let near=0;
+		for(let dy=-1;dy<=1&&!near;dy++)for(let dx=-1;dx<=1;dx++){
+			const yy=y+dy,xx=x+dx;
+			if(yy>=0&&yy<n&&xx>=0&&xx<n&&bits[yy*n+xx]){near=1;break}
+		}
+		if(near)grown[y*n+x]=1;
+	}
+	return grown;
+}
+
+function publishHitMask(){
+	const w=window.innerWidth,h=window.innerHeight,n=HIT_N;
+	const svg=document.querySelector('.peli-svg');
+	if(!svg||w<=0||h<=0)return;
+	const rect=svg.getBoundingClientRect();
+	const canvas=document.createElement('canvas');
+	canvas.width=n;canvas.height=n;
+	const ctx=canvas.getContext('2d');
+	if(!ctx)return;
+	const xml=new XMLSerializer().serializeToString(svg);
+	const image=new Image();
+	image.onload=()=>{
+		ctx.clearRect(0,0,n,n);
+		ctx.drawImage(image,rect.left/w*n,rect.top/h*n,rect.width/w*n,rect.height/h*n);
+		const raw=ctx.getImageData(0,0,n,n).data;
+		let bits=new Uint8Array(n*n);
+		for(let i=0;i<n*n;i++)bits[i]=raw[i*4+3]>6?1:0;
+		// Animations move limbs between snapshots, so grow the mask a little.
+		bits=dilateBits(dilateBits(bits,n),n);
+		let data='';
+		for(let i=0;i<bits.length;i++)data+=bits[i];
+		window.peliDesktop.setHitMask({n,data,width:w,height:h});
+	};
+	image.onerror=()=>undefined;
+	image.src=`data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+}
+
 /* Display priority.
  *
  * Modal surfaces are exclusive and outrank everything: the radial menu owns the
@@ -167,6 +217,7 @@ function setPanel(open){
 	if(panelOpen)renderPanel();
 	else window.peliDesktop.requestPanelLayout(false,0);
 	restoreRigState();
+	publishHitMask();
 }
 
 function interact(){
@@ -228,6 +279,7 @@ dragTarget.addEventListener('pointerdown',e=>{
 	e.preventDefault();
 	drag={screenX:e.screenX,screenY:e.screenY,windowX:window.screenX,windowY:window.screenY};
 	moved=false;
+	window.peliDesktop.setDragActive(true);
 	dragTarget.setPointerCapture(e.pointerId);
 });
 
@@ -235,12 +287,13 @@ dragTarget.addEventListener('pointerup',e=>{
 	const wasMoved=moved;
 	drag=null;
 	dragDirection=0;
+	window.peliDesktop.setDragActive(false);
 	restoreRigState();
 	try{dragTarget.releasePointerCapture(e.pointerId)}catch{}
 	if(!wasMoved)handleClick(e.screenX,e.screenY);
 });
 
-dragTarget.addEventListener('pointercancel',()=>{drag=null;moved=false;dragDirection=0;restoreRigState()});
+dragTarget.addEventListener('pointercancel',()=>{drag=null;moved=false;dragDirection=0;window.peliDesktop.setDragActive(false);restoreRigState()});
 
 panel.addEventListener('pointerdown',e=>e.stopPropagation());
 document.getElementById('panelClose').onclick=()=>setPanel(false);
@@ -321,9 +374,10 @@ function setRadial(open){
 	window.peliDesktop.requestMenuLayout(next);
 	if(next){requestAnimationFrame(layoutRadial);setTimeout(layoutRadial,140)}
 	restoreRigState();
+	publishHitMask();
 }
 
-addEventListener('resize',()=>{if(radial.classList.contains('open'))layoutRadial()});
+addEventListener('resize',()=>{if(radial.classList.contains('open'))layoutRadial();publishHitMask()});
 
 dragTarget.addEventListener('contextmenu',e=>{
 	e.preventDefault();
@@ -401,5 +455,7 @@ window.peliDesktop.onDshConnection(state=>{
 	if(!state.connected&&state.error)show(state.error,PRIORITY.error,4000);
 });
 
+requestAnimationFrame(()=>publishHitMask());
+setTimeout(()=>publishHitMask(),260);
 setTimeout(()=>show('单击互动 · 双击查看 Agent',PRIORITY.notice,3000),300);
 </script></body></html>

@@ -405,6 +405,53 @@ ipcMain.handle("peli:open-session", async (_event, sessionId) => {
 	return { ok: true, requested, sessionId };
 });
 ipcMain.on("peli:menu-open", (_event, open) => { menuOpen = Boolean(open); });
+
+/**
+ * Click-through for the transparent part of the pet window.
+ *
+ * The window is a rectangle, but the pet only paints a silhouette inside it.
+ * Without this, every pixel of the rectangle swallows clicks meant for whatever
+ * sits behind the pet. The renderer publishes a coarse alpha mask of that
+ * silhouette; the cursor is then tested against it and the window either takes
+ * the event or passes it through.
+ */
+let hitMask = null;
+let dragActive = false;
+let ignoringMouse = null;
+
+ipcMain.on("peli:hit-mask", (_event, mask) => {
+	if (mask && Number.isInteger(mask.n) && typeof mask.data === "string" && mask.data.length === mask.n * mask.n) {
+		hitMask = mask;
+		let painted = 0;
+		for (const char of mask.data) if (char === "1") painted += 1;
+		log("hit-mask", { n: mask.n, painted, ratio: Number((painted / (mask.n * mask.n)).toFixed(3)), width: mask.width, height: mask.height });
+	}
+});
+ipcMain.on("peli:drag-active", (_event, state) => { dragActive = Boolean(state?.active); });
+
+function cursorInsideSilhouette() {
+	if (!window || window.isDestroyed() || !window.isVisible()) return false;
+	if (panelOpen || menuOpen) return true;
+	if (!hitMask) return true;
+	const point = screen.getCursorScreenPoint();
+	const bounds = window.getBounds();
+	const x = point.x - bounds.x;
+	const y = point.y - bounds.y;
+	if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return false;
+	const n = hitMask.n;
+	const column = Math.min(n - 1, Math.max(0, Math.floor((x / bounds.width) * n)));
+	const row = Math.min(n - 1, Math.max(0, Math.floor((y / bounds.height) * n)));
+	return hitMask.data[row * n + column] === "1";
+}
+
+setInterval(() => {
+	if (!window || window.isDestroyed()) return;
+	const ignore = !(dragActive || cursorInsideSilhouette());
+	if (ignore === ignoringMouse) return;
+	ignoringMouse = ignore;
+	window.setIgnoreMouseEvents(ignore, { forward: true });
+	log("hit-test", { ignore, mask: hitMask !== null, dragActive, panelOpen, menuOpen });
+}, 33);
 ipcMain.on("peli:trace-menu", (_event, data) => log("menu:metrics", data ?? {}));
 ipcMain.on("peli:set-size", (_event, size) => resizePet(size));
 ipcMain.on("peli:toggle-panel", (_event, open) => setPanel(open, false));
