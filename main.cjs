@@ -40,9 +40,12 @@ let petSize = "medium";
  * sits one step smaller: 130 / 170 / 220 CSS px of artwork.
  */
 const PET_SIZES = {
-	small: { width: 210, height: 200, art: 130 },
-	medium: { width: 260, height: 240, art: 170 },
-	large: { width: 310, height: 300, art: 220 },
+	// Keep the native window close to the 192:208 artwork instead of wrapping it
+	// in a large square. Overlays may grow the window, but their transparent
+	// remainder stays click-through.
+	small: { width: 154, height: 160, art: 130 },
+	medium: { width: 194, height: 202, art: 170 },
+	large: { width: 244, height: 256, art: 220 },
 };
 let dshOrigin;
 let approvalSocket;
@@ -112,7 +115,7 @@ function applyLayout() {
 	if (!window || window.isDestroyed()) return;
 	const before = window.getBounds();
 	const base = PET_SIZES[petSize];
-	const width = panelOpen ? Math.max(390, base.width) : base.width;
+	const width = panelOpen ? Math.max(390, base.width) : (menuOpen ? Math.max(220, base.width) : base.width);
 	// One overlay at a time: the panel owns the frame when open, then the radial
 	// menu, otherwise a bubble may reserve the height it actually needs.
 	const extra = panelOpen ? panelExtra : (menuOpen ? menuExtra : bubbleExtra);
@@ -122,6 +125,8 @@ function applyLayout() {
 	const bottom = before.y + before.height;
 	const x = Math.round(Math.max(area.x, Math.min(centreX - width / 2, area.x + area.width - width)));
 	const y = Math.round(Math.max(area.y, Math.min(bottom - height, area.y + area.height - height)));
+	const sizeChanged = before.width !== width || before.height !== height;
+	if (sizeChanged) hitSurface = null;
 	window.setBounds({ x, y, width, height }, false);
 }
 function resizePet(size) {
@@ -141,7 +146,8 @@ function setPanel(open, notifyRenderer = true) {
 function resetPosition() {
 	if (!window || window.isDestroyed()) return;
 	const area = screen.getPrimaryDisplay().workArea;
-	window.setPosition(area.x + area.width - 330, area.y + area.height - 320, false);
+	const bounds = window.getBounds();
+	window.setPosition(area.x + area.width - bounds.width - 24, area.y + area.height - bounds.height - 24, false);
 	window.showInactive();
 }
 function refreshTray() {
@@ -396,7 +402,8 @@ async function createPet() {
 	log("dock:startup", { visible: dockVisible, hasDock: Boolean(app.dock) });
 	const saved = await savedPosition();
 	const area = await waitForDisplay();
-	const position = clampPosition(saved?.x ?? area.x + area.width - 330, saved?.y ?? area.y + area.height - 320);
+	const base = PET_SIZES[petSize];
+	const position = clampPosition(saved?.x ?? area.x + area.width - base.width - 24, saved?.y ?? area.y + area.height - base.height - 24, base.width, base.height);
 	window = new BrowserWindow({
 		width: PET_SIZES[petSize].width, height: PET_SIZES[petSize].height, ...position, transparent: true, frame: false, resizable: false, movable: true,
 		alwaysOnTop: true, hasShadow: false, skipTaskbar: true, show: false, backgroundColor: "#00000000",
@@ -429,7 +436,8 @@ async function createPet() {
 
 ipcMain.on("peli:drag", (_event, position) => {
 	if (!window || window.isDestroyed() || !position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return;
-	const next = clampPosition(Math.round(position.x), Math.round(position.y));
+	const bounds = window.getBounds();
+	const next = clampPosition(Math.round(position.x), Math.round(position.y), bounds.width, bounds.height);
 	window.setPosition(next.x, next.y, false);
 });
 ipcMain.handle("peli:answer-approval", async (_event, eventId, value) => {
@@ -509,42 +517,59 @@ ipcMain.on("peli:menu-open", (_event, open) => { menuOpen = Boolean(open); });
  * silhouette; the cursor is then tested against it and the window either takes
  * the event or passes it through.
  */
-let hitMask = null;
+let hitSurface = null;
 let dragActive = false;
 let ignoringMouse = null;
 
-ipcMain.on("peli:hit-mask", (_event, mask) => {
-	if (mask && Number.isInteger(mask.n) && typeof mask.data === "string" && mask.data.length === mask.n * mask.n) {
-		hitMask = mask;
-		let painted = 0;
-		for (const char of mask.data) if (char === "1") painted += 1;
-		log("hit-mask", { n: mask.n, painted, ratio: Number((painted / (mask.n * mask.n)).toFixed(3)), width: mask.width, height: mask.height });
-	}
+ipcMain.on("peli:hit-mask", (_event, surface) => {
+	if (!window || window.isDestroyed() || !surface || !Number.isInteger(surface.revision) || !Number.isInteger(surface.n)) return;
+	const bounds = window.getContentBounds();
+	if (surface.width !== bounds.width || surface.height !== bounds.height) return;
+	if (typeof surface.data !== "string" || surface.data.length !== surface.n * surface.n) return;
+	if (hitSurface && surface.revision <= hitSurface.revision) return;
+	const regions = Array.isArray(surface.regions)
+		? surface.regions.filter((region) => region && [region.x, region.y, region.width, region.height].every(Number.isFinite))
+		: [];
+	hitSurface = { ...surface, regions };
+	let painted = 0;
+	for (const char of surface.data) if (char === "1") painted += 1;
+	log("hit-surface", { revision: surface.revision, n: surface.n, painted, ratio: Number((painted / (surface.n * surface.n)).toFixed(3)), regions: regions.length, width: surface.width, height: surface.height });
 });
 ipcMain.on("peli:drag-active", (_event, state) => { dragActive = Boolean(state?.active); });
 
-function cursorInsideSilhouette() {
+function conservativePetBounds(bounds) {
+	const base = PET_SIZES[petSize];
+	const width = Math.min(bounds.width, base.art + 18);
+	const height = Math.min(bounds.height, Math.round(base.art * 1.09) + 12);
+	return { x: (bounds.width - width) / 2, y: bounds.height - height, width, height };
+}
+
+function contains(region, x, y) {
+	return x >= region.x && x <= region.x + region.width && y >= region.y && y <= region.y + region.height;
+}
+
+function cursorInsideInteractiveSurface() {
 	if (!window || window.isDestroyed() || !window.isVisible()) return false;
-	if (panelOpen || menuOpen) return true;
-	if (!hitMask) return true;
 	const point = screen.getCursorScreenPoint();
-	const bounds = window.getBounds();
+	const bounds = window.getContentBounds();
 	const x = point.x - bounds.x;
 	const y = point.y - bounds.y;
 	if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return false;
-	const n = hitMask.n;
+	if (!hitSurface || hitSurface.width !== bounds.width || hitSurface.height !== bounds.height) return contains(conservativePetBounds(bounds), x, y);
+	if (hitSurface.regions.some((region) => contains(region, x, y))) return true;
+	const n = hitSurface.n;
 	const column = Math.min(n - 1, Math.max(0, Math.floor((x / bounds.width) * n)));
 	const row = Math.min(n - 1, Math.max(0, Math.floor((y / bounds.height) * n)));
-	return hitMask.data[row * n + column] === "1";
+	return hitSurface.data[row * n + column] === "1";
 }
 
 setInterval(() => {
 	if (!window || window.isDestroyed()) return;
-	const ignore = !(dragActive || cursorInsideSilhouette());
+	const ignore = !(dragActive || cursorInsideInteractiveSurface());
 	if (ignore === ignoringMouse) return;
 	ignoringMouse = ignore;
 	window.setIgnoreMouseEvents(ignore, { forward: true });
-	log("hit-test", { ignore, mask: hitMask !== null, dragActive, panelOpen, menuOpen });
+	log("hit-test", { ignore, surface: hitSurface !== null, dragActive, panelOpen, menuOpen });
 }, 33);
 ipcMain.on("peli:trace-menu", (_event, data) => log("menu:metrics", data ?? {}));
 ipcMain.on("peli:set-size", (_event, size) => resizePet(size));

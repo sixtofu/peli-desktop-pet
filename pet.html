@@ -15,52 +15,70 @@ let recentSessions=[];
 let panelTab='pending';
 
 /* ---------------------------------------------------------------------------
- * Hit mask for click-through.
+ * Interactive surface for click-through.
  *
- * The window is a rectangle around a silhouette. The main process tests the
- * cursor against a coarse alpha mask of that silhouette so the empty corners do
- * not swallow clicks meant for the application behind the pet.
+ * Qoder's useful principle is not a magic non-rectangular native window: keep
+ * the pet window tight, leave it click-through by default, and enable input only
+ * over visible controls. Peli publishes the union of its animated alpha and the
+ * exact DOM rectangles for the panel, radial buttons and scrollable bubble.
  * ------------------------------------------------------------------------- */
-const HIT_N=56;
+const HIT_N=96;
+let hitRevision=0;
+let hitPublishTimer=null;
 
 function dilateBits(bits,n){
 	const grown=bits.slice();
 	for(let y=0;y<n;y++)for(let x=0;x<n;x++){
 		if(bits[y*n+x])continue;
-		let near=0;
-		for(let dy=-1;dy<=1&&!near;dy++)for(let dx=-1;dx<=1;dx++){
+		for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
 			const yy=y+dy,xx=x+dx;
-			if(yy>=0&&yy<n&&xx>=0&&xx<n&&bits[yy*n+xx]){near=1;break}
+			if(yy>=0&&yy<n&&xx>=0&&xx<n&&bits[yy*n+xx])grown[y*n+x]=1;
 		}
-		if(near)grown[y*n+x]=1;
 	}
 	return grown;
 }
 
+function interactiveRegions(){
+	const elements=[];
+	if(panelOpen)elements.push(panel);
+	if(radial.classList.contains('open'))elements.push(...radial.querySelectorAll('.radial-item'));
+	if(bubble.classList.contains('show')&&bubble.classList.contains('scrollable'))elements.push(bubble);
+	return elements.map(element=>{
+		const rect=element.getBoundingClientRect();
+		return {x:rect.left,y:rect.top,width:rect.width,height:rect.height};
+	}).filter(region=>region.width>0&&region.height>0);
+}
+
 function publishHitMask(){
+	clearTimeout(hitPublishTimer);
+	hitPublishTimer=setTimeout(renderHitSurface,16);
+}
+
+function renderHitSurface(){
+	const revision=++hitRevision;
 	const w=window.innerWidth,h=window.innerHeight,n=HIT_N;
-	const svg=document.querySelector('.peli-svg');
 	if(!svg||w<=0||h<=0)return;
 	const rect=svg.getBoundingClientRect();
 	const canvas=document.createElement('canvas');
 	canvas.width=n;canvas.height=n;
-	const ctx=canvas.getContext('2d');
+	const ctx=canvas.getContext('2d',{willReadFrequently:true});
 	if(!ctx)return;
 	const xml=new XMLSerializer().serializeToString(svg);
 	const image=new Image();
 	image.onload=()=>{
-		ctx.clearRect(0,0,n,n);
+		if(revision!==hitRevision||w!==window.innerWidth||h!==window.innerHeight)return;
 		ctx.drawImage(image,rect.left/w*n,rect.top/h*n,rect.width/w*n,rect.height/h*n);
 		const raw=ctx.getImageData(0,0,n,n).data;
 		let bits=new Uint8Array(n*n);
-		for(let i=0;i<n*n;i++)bits[i]=raw[i*4+3]>6?1:0;
-		// Animations move limbs between snapshots, so grow the mask a little.
-		bits=dilateBits(dilateBits(bits,n),n);
+		for(let i=0;i<n*n;i++)bits[i]=raw[i*4+3]>10?1:0;
+		// One grid pixel (~2–4 CSS px) absorbs antialiasing and animated limbs
+		// without recreating the old broad square hit zone.
+		bits=dilateBits(bits,n);
 		let data='';
 		for(let i=0;i<bits.length;i++)data+=bits[i];
-		window.peliDesktop.setHitMask({n,data,width:w,height:h});
+		window.peliDesktop.setHitMask({revision,n,data,width:w,height:h,regions:interactiveRegions()});
 	};
-	image.onerror=()=>undefined;
+	image.onerror=()=>{if(revision===hitRevision)setTimeout(publishHitMask,80)};
 	image.src=`data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
 }
 
@@ -80,6 +98,7 @@ function clearBubble(){
 	clearTimeout(show.timer);
 	bubblePriority=-1;
 	window.peliDesktop.requestBubbleLayout(false,0);
+	publishHitMask();
 }
 
 /**
@@ -113,6 +132,7 @@ function applyBubbleBudget(state){
 		bubble.style.maxHeight='';
 		bubble.classList.remove('scrollable');
 	}
+	publishHitMask();
 }
 
 function show(text,priority=PRIORITY.notice,hold=2600){
