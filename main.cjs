@@ -101,6 +101,7 @@ function toggleVisible() {
 /** Extra height requested by the approval panel and the radial menu, in CSS px. */
 let panelExtra = 0;
 let menuExtra = 0;
+let menuWidth = 0;
 let bubbleExtra = 0;
 
 /**
@@ -115,7 +116,7 @@ function applyLayout() {
 	if (!window || window.isDestroyed()) return;
 	const before = window.getBounds();
 	const base = PET_SIZES[petSize];
-	const width = panelOpen ? Math.max(390, base.width) : (menuOpen ? Math.max(220, base.width) : base.width);
+	const width = panelOpen ? Math.max(390, base.width) : (menuOpen ? Math.max(menuWidth || 232, base.width) : base.width);
 	// One overlay at a time: the panel owns the frame when open, then the radial
 	// menu, otherwise a bubble may reserve the height it actually needs.
 	const extra = panelOpen ? panelExtra : (menuOpen ? menuExtra : bubbleExtra);
@@ -481,6 +482,7 @@ ipcMain.on("peli:bubble-layout", (_event, layout) => {
 ipcMain.on("peli:menu-layout", (_event, layout) => {
 	if (!window || window.isDestroyed() || !layout || typeof layout.open !== "boolean") return;
 	menuExtra = layout.open ? 70 : 0;
+	menuWidth = layout.open && Number.isFinite(layout.width) ? Math.max(232, Math.min(340, Math.ceil(layout.width))) : 0;
 	applyLayout();
 });
 ipcMain.handle("peli:open-session", async (_event, sessionId) => {

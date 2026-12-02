@@ -396,9 +396,16 @@ function layoutRadial(){
 		el.style.left=(m.w/2+Math.cos(a)*m.radius)+'px';
 		el.style.top=(m.cy+Math.sin(a)*m.radius)+'px';
 	});
+	const rects=items.map(item=>item.getBoundingClientRect());
+	const minLeft=Math.min(...rects.map(rect=>rect.left));
+	const maxRight=Math.max(...rects.map(rect=>rect.right));
+	const visualPad=12;
+	const neededWidth=Math.max(232,Math.ceil(maxRight-minLeft+visualPad*2));
+	if(Math.abs(neededWidth-m.w)>1)window.peliDesktop.requestMenuLayout(true,neededWidth);
 	window.peliDesktop.traceMenu({
 		innerWidth:m.w,innerHeight:m.h,petTop:Math.round(m.petTop),
 		radius:Math.round(m.radius),cy:Math.round(m.cy),gap:m.gap,
+		buttonLeft:Math.round(minLeft),buttonRight:Math.round(maxRight),neededWidth,
 		lowestButtonBottom:Math.round(m.cy+Math.sin(m.start)*m.radius+RADIAL_BUTTON/2),
 	});
 }
@@ -412,7 +419,7 @@ function setRadial(open){
 	radial.classList.toggle('open',next);
 	rig.opts.forceTrack=next;
 	window.peliDesktop.setMenuOpen(next);
-	window.peliDesktop.requestMenuLayout(next);
+	window.peliDesktop.requestMenuLayout(next,next?232:0);
 	if(next){requestAnimationFrame(layoutRadial);setTimeout(layoutRadial,140)}
 	restoreRigState();
 	publishHitMask();
