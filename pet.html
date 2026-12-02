@@ -477,7 +477,13 @@ window.peliDesktop.onDismissMenu(()=>setRadial(false));
 window.peliDesktop.onBubbleMax(state=>applyBubbleBudget(state));
 
 window.peliDesktop.onDshConnection(state=>{
-	if(!state.connected&&state.error)show(state.error,PRIORITY.error,4000);
+	if(state.connected){
+		const wasReconnect=/连接已断开|正在重连/.test(bubble.textContent);
+		clearBubble();
+		if(wasReconnect)show('审批连接已恢复',PRIORITY.done,1800);
+		return;
+	}
+	if(state.error)show(state.error,PRIORITY.error,4000);
 });
 
 requestAnimationFrame(()=>publishHitMask());

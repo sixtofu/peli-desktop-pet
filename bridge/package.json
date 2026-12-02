@@ -1,6 +1,6 @@
 {
   "name": "@stepfun/dsh-peli-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Secure local pairing bridge for the Peli desktop companion",
@@ -18,5 +18,5 @@
       "inject": ["@deepseek-ai/dsh-client-ui-workspace"]
     }
   },
-  "engines": { "dsh": ">=0.2.2-rc.3" }
+  "engines": { "dsh": "^0.2.3-alpha.2" }
 }

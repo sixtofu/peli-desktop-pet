@@ -47,9 +47,15 @@ export function apply(ctx) {
 	};
 
 	const rejected = (req, res) => {
-		const rejection = Reflect.get(ctx, "connection")?.requestRejection(req);
-		if (rejection === undefined) return false;
-		res.statusCode = rejection;
+		const admission = ctx.connection.admit({
+			headers: req.headers,
+			method: req.method,
+			url: req.url,
+			signal: req.signal,
+			socket: req.socket,
+		});
+		if (!("rejection" in admission)) return false;
+		res.statusCode = admission.rejection;
 		res.end();
 		return true;
 	};
@@ -119,7 +125,11 @@ export function apply(ctx) {
 	const file = join(process.env.HOME ?? process.cwd(), ".dsh", "peli", "connection.json");
 	const publish = async () => {
 		const root = ctx.webApp.getAdvertisedUrl();
-		const tokenized = new URL(ctx.connection.authenticatedUrl(root));
+		const entries = [];
+		ctx.emit("webserver/entry-url", root, entries);
+		const authenticated = entries.find((entry) => entry.open)?.url ?? entries[0]?.url;
+		if (typeof authenticated !== "string") throw new Error("DSH did not publish an authenticated entry URL");
+		const tokenized = new URL(authenticated);
 		tokenized.pathname = `${tokenized.pathname.replace(/\/$/u, "")}/connect`;
 		tokenized.searchParams.set("interactions", "answer");
 		const temporary = `${file}.${process.pid}.tmp`;
@@ -128,8 +138,10 @@ export function apply(ctx) {
 		await chmod(temporary, 0o600);
 		await rename(temporary, file);
 	};
+	const publishSafely = () => void publish().catch((error) => console.error("peli-bridge: could not publish pairing file", error));
 	ctx.effect(() => {
-		void publish().catch((error) => console.error("peli-bridge: could not publish pairing file", error));
+		publishSafely();
 		return () => {};
 	}, "peli-bridge: local pairing file");
+	ctx.on("app-boot/config-reload", publishSafely);
 }
