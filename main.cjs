@@ -496,8 +496,9 @@ ipcMain.handle("peli:open-session", async (_event, sessionId) => {
 			body: JSON.stringify({ sessionId }),
 		});
 		requested = response.ok;
-		log("navigate:request", { sessionId, status: response.status });
-		if (!requested) return { ok: false, error: `导航请求失败（HTTP ${response.status}）` };
+		const responseText = requested ? "" : (await response.text().catch(() => "")).slice(0, 500);
+		log("navigate:request", { sessionId, status: response.status, response: responseText || undefined });
+		if (!requested) return { ok: false, error: responseText ? `导航请求失败（HTTP ${response.status}）：${responseText}` : `导航请求失败（HTTP ${response.status}）` };
 	} catch (error) {
 		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}

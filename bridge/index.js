@@ -2,7 +2,7 @@ import { appendFile, chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export const name = "peli-bridge";
-export const inject = ["connection", "webApp", "webServer"];
+export const inject = ["webApp", "webServer"];
 
 const NAVIGATE_PATH = "/peli/navigate";
 const PENDING_PATH = "/peli/pending";
@@ -46,25 +46,15 @@ export function apply(ctx) {
 		void appendFile(traceFile, `${new Date().toISOString()} ${event} ${JSON.stringify(data)}\n`, "utf8").catch(() => undefined);
 	};
 
-	const rejected = (req, res) => {
-		const admission = ctx.connection.admit({
-			headers: req.headers,
-			method: req.method,
-			url: req.url,
-			signal: req.signal,
-			socket: req.socket,
-		});
-		if (!("rejection" in admission)) return false;
-		res.statusCode = admission.rejection;
-		res.end();
-		return true;
-	};
-
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: NAVIGATE_PATH,
-		handler: async (req, res) => {
-			if (rejected(req, res)) return;
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (peer?.principal.kind !== "owner") {
+				sendJson(res, 403, { code: "forbidden", message: "owner access required" });
+				return;
+			}
 			if (req.method !== "POST") {
 				res.statusCode = 405;
 				res.setHeader("allow", "POST");
@@ -102,8 +92,12 @@ export function apply(ctx) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: PENDING_PATH,
-		handler: async (req, res) => {
-			if (rejected(req, res)) return;
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (peer?.principal.kind !== "owner") {
+				sendJson(res, 403, { code: "forbidden", message: "owner access required" });
+				return;
+			}
 			if (req.method !== "GET") {
 				res.statusCode = 405;
 				res.setHeader("allow", "GET");
